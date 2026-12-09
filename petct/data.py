@@ -41,7 +41,7 @@ class PETCTDataset(Dataset):
 
     def __init__(
         self,
-        manifest_path: str | Path,
+        manifest_path: str | Path | list[Path],
         metadata_path: str | Path,
         ct_root: str | Path,
         pet_root: str | Path,
@@ -57,7 +57,14 @@ class PETCTDataset(Dataset):
         positive_values: list[Any] | None = None,
         negative_values: list[Any] | None = None,
     ):
-        self.manifest_path = Path(manifest_path)
+        self.manifest_paths = (
+            [Path(path) for path in manifest_path]
+            if isinstance(manifest_path, list)
+            else [Path(manifest_path)]
+        )
+        if not self.manifest_paths:
+            raise ConfigError("At least one manifest is required")
+        self.manifest_path = self.manifest_paths[0]
         self.ct_root = Path(ct_root)
         self.pet_root = Path(pet_root)
         self.depth = int(depth)
@@ -73,7 +80,7 @@ class PETCTDataset(Dataset):
         }
 
         for path, description in (
-            (self.manifest_path, "manifest"),
+            *((path, "manifest") for path in self.manifest_paths),
             (self.ct_root, "CT root"),
             (self.pet_root, "PET root"),
         ):
@@ -81,11 +88,20 @@ class PETCTDataset(Dataset):
                 raise ConfigError(f"{description} does not exist: {path}")
 
         metadata = load_metadata(Path(metadata_path), id_column, label_column)
-        identifiers = [
-            line.strip()
-            for line in self.manifest_path.read_text(encoding="utf-8").splitlines()
-            if line.strip()
-        ]
+        identifiers = []
+        seen_identifiers = set()
+        for path in self.manifest_paths:
+            current = [line.strip() for line in path.read_text(encoding="utf-8").splitlines()
+                       if line.strip()]
+            normalized = [normalize_identifier(value) for value in current]
+            if not current:
+                raise ConfigError(f"Manifest is empty: {path}")
+            if len(normalized) != len(set(normalized)):
+                raise ConfigError(f"Manifest contains duplicate identifiers: {path}")
+            for identifier, normalized_id in zip(current, normalized, strict=True):
+                if normalized_id not in seen_identifiers:
+                    identifiers.append(identifier)
+                    seen_identifiers.add(normalized_id)
         if not identifiers:
             raise ConfigError(f"Manifest is empty: {self.manifest_path}")
         if len(identifiers) != len(set(identifiers)):
@@ -209,7 +225,11 @@ def dataset_from_config(
         "negative_values": data_defaults.get("negative_values"),
     }
     return PETCTDataset(
-        resolve_config_path(root_config, split_config["manifest"]),
+        (
+            [resolve_config_path(root_config, path) for path in split_config["manifest"]]
+            if isinstance(split_config["manifest"], list)
+            else resolve_config_path(root_config, split_config["manifest"])
+        ),
         resolve_config_path(root_config, split_config["metadata"]),
         resolve_config_path(root_config, split_config["ct_root"]),
         resolve_config_path(root_config, split_config["pet_root"]),

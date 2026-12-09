@@ -66,6 +66,10 @@ def run_training(
 ) -> dict[str, Any]:
     """Run one train/validation experiment and optional final external evaluation."""
 
+    if "validation_cohorts" in config.get("data", {}):
+        from petct.full_training import run_full_training
+
+        return run_full_training(config, run_directory=run_directory, epoch_callback=epoch_callback)
     require_sections(config, "data", "model", "training", "output")
     data = config["data"]
     if "train" not in data or "validation" not in data:

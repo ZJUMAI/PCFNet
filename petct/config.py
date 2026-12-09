@@ -89,6 +89,11 @@ def validate_split_config(
     ]
     if missing:
         raise ConfigError(f"{location} is missing keys: {', '.join(missing)}")
+    manifest = split_config["manifest"]
+    if isinstance(manifest, list) and (
+        not manifest or any(not isinstance(path, str) or not path.strip() for path in manifest)
+    ):
+        raise ConfigError(f"{location}.manifest must be a non-empty list of paths")
 
 
 def _validate_external_config(config: dict[str, Any]) -> None:
@@ -243,6 +248,28 @@ def validate_config(config: dict[str, Any], command: str) -> None:
             raise ConfigError(
                 "per_cohort_best_auc is supported only by train and crossval, not HPO or two-stage"
             )
+        if "validation_cohorts" in config["data"]:
+            if command != "train":
+                raise ConfigError("validation_cohorts is supported only by train")
+            data = config["data"]
+            if "validation" in data or data.get("external"):
+                raise ConfigError("validation_cohorts cannot mix with validation or external")
+            if selection != "validation_best" or leakage is not None:
+                raise ConfigError("validation_cohorts requires validation_best and no leakage")
+            cohorts = data["validation_cohorts"]
+            if not isinstance(cohorts, dict) or not cohorts:
+                raise ConfigError("data.validation_cohorts must be a non-empty mapping")
+            for name, source in cohorts.items():
+                if not isinstance(name, str) or not name or any(
+                    character not in (
+                        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
+                    )
+                    for character in name
+                ) or name in {"train", "validation"}:
+                    raise ConfigError("Invalid validation cohort name")
+                validate_split_config(source, f"data.validation_cohorts.{name}", allow_groups=True)
+            validate_split_config(data.get("train"), "data.train")
+            return
         for split in ("train", "validation"):
             validate_split_config(config["data"].get(split), f"data.{split}")
         if command == "hpo":

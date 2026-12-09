@@ -181,6 +181,26 @@ and `ground truth`. Probability is P(pCR=1), not confidence in the predicted
 class. Predicted class uses a fixed 0.5 threshold; correctness, prediction, and
 ground truth are numeric 0/1. Probabilities are not rounded during export.
 
+## Full-development training with three validation cohorts
+
+```bash
+CUDA_VISIBLE_DEVICES=3 python -m petct train --config configs/train_full.yaml --set device=cuda:0
+```
+
+This preset merges and deduplicates `dataset/train.txt` and `dataset/valid.txt`.
+The former multi-hospital, France and SPH_test test sets become validation cohorts.
+One shared epoch is selected by their equal-weight mean AUC, not pooled-patient AUC
+or separate cohort maxima. Early stopping uses this mean AUC; ReduceLROnPlateau
+uses their equal-weight mean loss. Undefined cohort AUC or overlapping case IDs
+raise an error. No independent test cohort is evaluated. Leakage simulation is off.
+The model/optimizer settings follow the current `train.yaml`, not a recovered
+historical checkpoint configuration. This preset enables `best.pt` and exports
+`predictions_train.csv` plus one CSV per validation cohort, all from that same epoch.
+
+中文：该配置合并原训练与验证名单、去重后全量训练。原三个测试队列改为验证队列，
+按三组 AUC 等权均值选同一个 epoch，不再是五折，也不代表独立外部测试。
+保存一份公共最佳模型及各组预测概率；原有五折配置保持不变。
+
 ## Reproducibility checks
 
 ```bash

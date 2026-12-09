@@ -1,0 +1,91 @@
+# Full development training; former test cohorts are validation, not independent tests.
+# Model/optimizer settings follow train.yaml, not a recovered historical run.
+seed: 42
+deterministic: true
+device: auto
+
+data:
+  id_column: 影像组学序列号
+  label_column: pCR
+  depth: 64
+  image_size: 64
+  strict_slice_count: true
+  augment_probability: 0.5
+  train:
+    manifest: [../dataset/train.txt, ../dataset/valid.txt]
+    metadata: /data4/zhenglujie/petct/PET_SPH_training_2025-4-8/PET_SPH_radiomics-2025-8-14.xlsx
+    ct_root: /data4/zhenglujie/petct/clahed_64_0.2_20/sph/ct
+    pet_root: /data4/zhenglujie/petct/clahed_64_0.2_20/sph/pet
+  validation_cohorts:
+    multi_hospital:
+      members:
+        wuhan:
+          manifest: ../dataset/wuhan.txt
+          metadata: /data4/zhenglujie/petct/PET_SPH_training_2025-4-8/PET_External_radiomics-2025-8-14.xlsx
+          ct_root: /data4/zhenglujie/petct/clahed_64_0.2_20/wuhan/ct
+          pet_root: /data4/zhenglujie/petct/clahed_64_0.2_20/wuhan/pet
+        ruijin:
+          manifest: ../dataset/ruijin.txt
+          metadata: /data4/zhenglujie/petct/PET_SPH_training_2025-4-8/PET_External_radiomics-2025-8-14.xlsx
+          ct_root: /data4/zhenglujie/petct/clahed_64_0.2_20/ruijin/ct
+          pet_root: /data4/zhenglujie/petct/clahed_64_0.2_20/ruijin/pet
+        FUSCC:
+          manifest: ../dataset/FUSCC.txt
+          metadata: /data4/zhenglujie/petct/PET_SPH_training_2025-4-8/PET_External_radiomics-2025-8-14.xlsx
+          ct_root: /data4/zhenglujie/petct/clahed_64_0.2_20/FUSCC/ct
+          pet_root: /data4/zhenglujie/petct/clahed_64_0.2_20/FUSCC/pet
+    france:
+      manifest: ../dataset/france.txt
+      metadata: /data4/zhenglujie/petct/PET_France/PETCT.xlsx
+      id_column: 影像组学序列号
+      label_column: pCR
+      ct_root: /data4/zhenglujie/petct/clahed_64_0.2_20/france/ct
+      pet_root: /data4/zhenglujie/petct/clahed_64_0.2_20/france/pet
+    SPH_test:
+      manifest: ../dataset/SPH_test.txt
+      metadata: /data4/zhenglujie/petct/PET_SPH_training_2025-4-8/PET_External_radiomics-2025-8-14.xlsx
+      ct_root: /data4/zhenglujie/petct/clahed_64_0.2_20/SPH_test/ct
+      pet_root: /data4/zhenglujie/petct/clahed_64_0.2_20/SPH_test/pet
+
+model:
+  name: fusion3d
+  params:
+    num_classes: 2
+    dropout: 0.5
+    num_heads: 8
+    pretrained: true
+
+training:
+  leakage_simulation:
+    enabled: false
+    samples_per_cohort: 3  # Per epoch, per data.external group; default: all groups.
+    cohort_samples: {}  # Optional per-group overrides; 0 disables sampling from a group.
+  epochs: 100
+  batch_size: 8
+  num_workers: 4
+  pin_memory: true
+  early_stopping_patience: 20
+  optimizer:
+    name: adamw
+    learning_rate: 0.0001
+    weight_decay: 0.0001
+  scheduler:
+    factor: 0.2
+    patience: 10
+  loss:
+    name: focal
+    alpha: 0.25
+    gamma: 2.0
+
+evaluation:
+  external_after_training: false
+  external_selection: validation_best
+
+output:
+  save_training_predictions: true
+  save_validation_predictions: true
+  save_checkpoint: true
+  root: ../runs
+  run_name: fusion3d_full_cohort_mean
+  save_predictions: true
+  save_prediction_ids: true
