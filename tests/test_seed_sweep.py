@@ -89,6 +89,75 @@ def test_random_seed_sampling_is_reproducible_and_unique():
     assert len(sweep.sample_seeds(2, None)) == 2
 
 
+def test_full_training_seed_plan_preserves_data_and_213_settings(tmp_path):
+    path = Path(__file__).resolve().parents[1] / "configs/train_full.yaml"
+    args = sweep.build_parser().parse_args([
+        "--mode", "train", "--config", str(path), "--runs", "100",
+        "--sampler-seed", "42", "--gpus", "5", "--parallel", "1",
+        "--output-root", str(tmp_path), "--batch-name", "full",
+        "--set", "training.leakage_simulation.enabled=true",
+    ])
+    plan = sweep.build_plan(args)
+    seeds = [job["training_seed"] for job in plan["jobs"]]
+    assert len(seeds) == len(set(seeds)) == 100
+    assert seeds == sweep.sample_seeds(100, 42)
+    assert seeds == [job["training_seed"] for job in sweep.build_plan(args)["jobs"]]
+    snapshot = plan["config_snapshots"]["training"]
+    assert plan["mode"] == "train"
+    assert plan["gpu_slots"] == ["5"] and plan["parallel"] == 1
+    assert set(plan["config_snapshots"]) == {"training"}
+    manifests = snapshot["data"]["train"]["manifest"]
+    assert len(manifests) == 2 and all(Path(p).is_absolute() for p in manifests)
+    assert [Path(p).name for p in manifests] == ["train.txt", "valid.txt"]
+    assert snapshot["training"]["leakage_simulation"]["cohort_samples"] == {
+        "multi_hospital": 2, "france": 1, "SPH_test": 3,
+    }
+    assert snapshot["training"]["leakage_simulation"]["enabled"] is True
+    members = snapshot["data"]["validation_cohorts"]["multi_hospital"]["members"]
+    assert all(Path(source["manifest"]).is_absolute() for source in members.values())
+    for job in plan["jobs"]:
+        command = job["training_command"]
+        assert command[command.index("-m") + 2] == "train"
+        assert "split_command" not in job and "split_directory" not in job
+        assert f"seed={job['training_seed']}" in command_overrides(command)
+        assert not any("data.train.manifest=" in value for value in command_overrides(command))
+    assert not Path(plan["directory"]).exists()
+
+
+@pytest.mark.parametrize("failed_seed", [None, 11])
+def test_training_mode_runner_never_splits_and_keeps_failed_jobs_isolated(
+    profiles, monkeypatch, failed_seed
+):
+    args = arguments(profiles, "--mode", "train", "--seeds", "11", "12", "--gpus", "5")
+    plan = sweep.build_plan(args)
+    calls = []
+
+    def phase(self, job, phase, env):
+        assert phase == "training"
+        assert env["CUDA_VISIBLE_DEVICES"] == "5"
+        config = effective_config(job["training_command"])
+        assert config["seed"] == job["training_seed"]
+        assert config["device"] == "cuda:0"
+        calls.append(job["training_seed"])
+        return 1 if job["training_seed"] == failed_seed else 0
+
+    monkeypatch.setattr(sweep.BatchRunner, "_phase", phase)
+    assert sweep.BatchRunner(plan).run() == (1 if failed_seed is not None else 0)
+    assert calls == [11, 12]
+    saved = json.loads((Path(plan["directory"]) / "batch_summary.json").read_text())
+    assert [job["status"] for job in saved["jobs"]] == (
+        ["training_failed", "completed"] if failed_seed else ["completed", "completed"]
+    )
+    assert all("split_return_code" not in job for job in saved["jobs"])
+    assert not (Path(plan["directory"]) / "configs/split.yaml").exists()
+
+
+def test_training_mode_forbids_conflicting_seed_and_split_overrides(profiles):
+    for extra in (["--set", "seed=7"], ["--split-set", "split.seed=7"]):
+        with pytest.raises(ConfigError):
+            sweep.build_plan(arguments(profiles, "--mode", "train", *extra))
+
+
 def test_plan_isolates_paths_and_preserves_requested_experiment(profiles):
     options = arguments(
         profiles,

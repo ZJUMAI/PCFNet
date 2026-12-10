@@ -1,4 +1,4 @@
-"""Run independent split-seed experiments; use --help for scheduling options."""
+"""Run independent split- or training-seed experiments; see --help for options."""
 
 from petct.seed_sweep import main
 

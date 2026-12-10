@@ -224,6 +224,28 @@ for the training cohort still contain only the original development cases.
 不累计、不修改原名单。验证集保持完整，训练预测仍仅导出原始开发集。
 这是验证集泄露模拟，所得验证指标不能视为独立泛化性能。
 
+Run 100 reproducible random training seeds, without generating new data splits:
+
+```bash
+python run_seed_sweep.py --mode train --config configs/train_full.yaml \
+  --runs 100 --sampler-seed 42 --gpus 5 --parallel 1 \
+  --run-prefix pcfnet_full_213 \
+  --set training.leakage_simulation.enabled=true
+```
+
+Use `--gpus 3 5 --parallel 2` for two simultaneous jobs on separate GPUs.
+Each job overrides the actual training `seed`, uses `cuda:0` within its assigned
+GPU, and writes a separate directory. `batch_summary.json` records sampled seeds,
+commands, GPU assignment and failures. Replay seeds with `--seeds 123 456` instead
+of `--runs`. Add `--dry-run` to inspect without writing or training. The default
+mode remains split-seed five-fold cross-validation for existing commands.
+Saving 100 CNN checkpoints requires substantial disk space; add
+`--set output.save_checkpoint=false` if only predictions and metrics are needed.
+
+中文：此处是固定数据名单、随机训练 seed 的 100 次重复训练，不是 100 次划分或五折。
+seed 同时影响初始化、shuffle、增强及每轮泄露抽样；模型仍由三队列平均 AUC 选统一 epoch。
+批量比较依赖验证队列，不构成独立测试。正式启动前请激活 `pcfnet` 环境。
+
 ## Reproducibility checks
 
 ```bash

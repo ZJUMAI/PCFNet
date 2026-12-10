@@ -1,4 +1,4 @@
-"""Isolated, reproducible split-seed sweeps with one subprocess per GPU slot."""
+"""Isolated, reproducible split- or training-seed sweeps with per-GPU subprocesses."""
 
 from __future__ import annotations
 
@@ -69,11 +69,15 @@ def _seed(value: str) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--mode", choices=("crossval", "train"), default="crossval",
+        help="crossval: regenerate splits; train: vary training seeds without splitting",
+    )
     parser.add_argument("--config", type=Path, default=REPOSITORY / "configs/train.yaml")
     parser.add_argument("--split-config", type=Path, default=REPOSITORY / "configs/split.yaml")
     seeds = parser.add_mutually_exclusive_group()
-    seeds.add_argument("--runs", type=_positive, default=5, help="Number of random split seeds")
-    seeds.add_argument("--seeds", type=_seed, nargs="+", help="Replay explicit split seeds")
+    seeds.add_argument("--runs", type=_positive, default=5, help="Number of random seeds")
+    seeds.add_argument("--seeds", type=_seed, nargs="+", help="Replay explicit seeds")
     parser.add_argument(
         "--sampler-seed", type=_seed, help="Make random seed generation reproducible"
     )
@@ -139,7 +143,7 @@ def _command(command: str, path: Path, overrides: list[str]) -> list[str]:
     return result
 
 
-def _snapshot_configs(training: dict[str, Any], split: dict[str, Any]) -> dict[str, dict]:
+def _snapshot_configs(training: dict[str, Any], split: dict[str, Any] | None) -> dict[str, dict]:
     """Freeze effective YAMLs and retain the original meaning of relative input paths."""
     training_snapshot = copy.deepcopy(public_config(training))
 
@@ -150,13 +154,21 @@ def _snapshot_configs(training: dict[str, Any], split: dict[str, Any]) -> dict[s
         else:
             for key in ("manifest", "metadata", "ct_root", "pet_root"):
                 if source.get(key):
-                    source[key] = resolve_config_path(training, source[key]).as_posix()
+                    source[key] = (
+                        [resolve_config_path(training, path).as_posix() for path in source[key]]
+                        if isinstance(source[key], list)
+                        else resolve_config_path(training, source[key]).as_posix()
+                    )
 
     data = training_snapshot.get("data", {})
     for source in (data.get("train", {}), data.get("validation", {})):
         resolve_source(source)
     for source in data.get("external", {}).values():
         resolve_source(source)
+    for source in data.get("validation_cohorts", {}).values():
+        resolve_source(source)
+    if split is None:
+        return {"training": training_snapshot}
     split_snapshot = copy.deepcopy(public_config(split))
     settings = split_snapshot.get("split", {})
     if settings.get("metadata"):
@@ -170,9 +182,12 @@ def _snapshot_configs(training: dict[str, Any], split: dict[str, Any]) -> dict[s
 
 def build_plan(args: argparse.Namespace) -> dict[str, Any]:
     """Validate configuration structure without opening data or initializing CUDA."""
-    _check_overrides(args.set, TRAIN_MANAGED)
+    managed = TRAIN_MANAGED if args.mode == "crossval" else {
+        "seed", "device", "output.root", "output.run_name"
+    }
+    _check_overrides(args.set, managed)
     _check_overrides(args.split_set, SPLIT_MANAGED)
-    if args.folds < 2:
+    if args.mode == "crossval" and args.folds < 2:
         raise ConfigError("At least two folds are required")
     gpu_slots = [part.strip() for value in args.gpus for part in value.split(",")]
     if not gpu_slots or any(
@@ -186,7 +201,9 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
         )
     seeds = args.seeds if args.seeds is not None else sample_seeds(args.runs, args.sampler_seed)
     if len(seeds) != len(set(seeds)):
-        raise ConfigError("Split seeds must be unique within a batch")
+        raise ConfigError("Seeds must be unique within a batch")
+    if args.mode == "train":
+        return build_training_plan(args, seeds, gpu_slots, parallel)
     config_path = args.config.expanduser().resolve()
     split_path = args.split_config.expanduser().resolve()
     training = load_config(config_path, args.set)
@@ -268,6 +285,49 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
+def build_training_plan(args, seeds, gpu_slots, parallel):
+    """Keep all data fixed and override the actual training seed for each job."""
+    if args.split_set:
+        raise ConfigError("--split-set cannot be used in train mode (no splits are generated)")
+    config_path = args.config.expanduser().resolve()
+    training = load_config(config_path, args.set)
+    root = (
+        args.output_root.expanduser().resolve() if args.output_root
+        else resolve_config_path(training, training.get("output", {}).get("root", "../runs"))
+    )
+    name = args.batch_name or datetime.now(timezone.utc).strftime(
+        "training_seed_sweep_%Y%m%dT%H%M%S_%fZ"
+    )
+    directory = root / _directory_name(name)
+    prefix = _directory_name(args.run_prefix)
+    jobs = []
+    for seed in seeds:
+        run_name = f"{prefix}_seed_{seed}"
+        overrides = _overrides({
+            "seed": seed, "device": "cuda:0", "output.root": directory.as_posix(),
+            "output.run_name": run_name,
+        })
+        validate_config(apply_overrides(training, overrides), "train")
+        jobs.append({
+            "training_seed": seed, "status": "pending", "gpu": None,
+            "run_directory": str(directory / run_name),
+            "training_command": _command("train", directory / "configs/training.yaml", overrides),
+        })
+    return {
+        "created_at": _now(), "status": "planned", "mode": "train",
+        "directory": str(directory), "working_directory": str(REPOSITORY),
+        "python_version": sys.version, "gpu_slots": gpu_slots, "parallel": parallel,
+        "sampler_seed": args.sampler_seed, "jobs": jobs,
+        "source_configs": {"training": str(config_path)},
+        "config_snapshots": _snapshot_configs(training, None), "training_overrides": args.set,
+        "evaluation": training.get("evaluation", {}),
+        "leakage_simulation": training.get("training", {}).get("leakage_simulation", {}),
+        "notice": "Training seeds vary; no data splitting or cross-validation is performed. "
+        "Seed ranking is not performed. Validation reuse and leakage simulation are exploratory, "
+        "not independent test-performance estimates.",
+    }
+
+
 def _terminate_process(process: subprocess.Popen) -> None:
     """Stop only a subprocess tree started by this batch."""
     if process.poll() is not None:
@@ -324,8 +384,9 @@ class BatchRunner:
             job.update(values)
             self._save()
         if "status" in values:
+            seed_key = "training_seed" if "training_seed" in job else "split_seed"
             print(
-                f"split_seed={job['split_seed']} gpu={job['gpu']} status={job['status']}",
+                f"{seed_key}={job[seed_key]} gpu={job['gpu']} status={job['status']}",
                 flush=True,
             )
 
@@ -366,15 +427,20 @@ class BatchRunner:
             env = dict(
                 os.environ, CUDA_VISIBLE_DEVICES=gpu, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8"
             )
-            self._update(job, gpu=gpu, started_at=_now(), status="splitting")
-            split_code = self._phase(job, "split", env)
-            self._update(job, split_return_code=split_code)
+            has_split = "split_command" in job
+            self._update(
+                job, gpu=gpu, started_at=_now(), status="splitting" if has_split else "training"
+            )
+            split_code = self._phase(job, "split", env) if has_split else 0
+            if has_split:
+                self._update(job, split_return_code=split_code)
             if self.cancel.is_set():
                 self._update(job, status="cancelled")
             elif split_code != 0:
                 self._update(job, status="split_failed")
             else:
-                self._update(job, status="training")
+                if has_split:
+                    self._update(job, status="training")
                 code = self._phase(job, "training", env)
                 self._update(
                     job,
