@@ -191,8 +191,10 @@ This preset merges and deduplicates `dataset/train.txt` and `dataset/valid.txt`.
 The former multi-hospital, France and SPH_test test sets become validation cohorts.
 One shared epoch is selected by their equal-weight mean AUC, not pooled-patient AUC
 or separate cohort maxima. Early stopping uses this mean AUC; ReduceLROnPlateau
-uses their equal-weight mean loss. Undefined cohort AUC or overlapping case IDs
-raise an error. No independent test cohort is evaluated. Leakage simulation is off.
+uses their equal-weight mean loss. Undefined cohort AUC or reused CT/PET directories
+raise an error. Local IDs may repeat across institutions with different image paths;
+this check does not replace a patient-level cross-institution linkage audit.
+No independent test cohort is evaluated. Leakage simulation is off.
 The model/optimizer settings follow the current `train.yaml`, not a recovered
 historical checkpoint configuration. This preset enables `best.pt` and exports
 `predictions_train.csv` plus one CSV per validation cohort, all from that same epoch.

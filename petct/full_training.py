@@ -35,6 +35,33 @@ def cohort_mean_metrics(metrics):
     }
 
 
+def _image_paths(dataset):
+    """Scope local IDs by their actual modality directories, resolving path aliases."""
+    if hasattr(dataset, "datasets"):
+        return set().union(*(_image_paths(member) for member in dataset.datasets))
+    return {
+        (modality, Path(path).resolve())
+        for ct, pet, _ in dataset.samples
+        for modality, path in (("ct", ct), ("pet", pet))
+    }
+
+
+def validate_no_image_overlap(training_dataset, validation_datasets):
+    """Reject reused CT or PET directories, not equal local IDs from unrelated sites.
+
+    Different paths cannot establish patient-level independence across institutions;
+    that requires a separate patient linkage audit.
+    """
+    seen = _image_paths(training_dataset)
+    for name, dataset in validation_datasets.items():
+        paths = _image_paths(dataset)
+        if seen & paths:
+            raise ConfigError(
+                f"Image directory overlap between training/validation cohorts: {name}"
+            )
+        seen.update(paths)
+
+
 def run_full_training(config, *, run_directory: Path | None = None, epoch_callback=None):
     """Restore and export exactly one common epoch for every validation cohort."""
     validate_config(config, "train")
@@ -53,13 +80,11 @@ def run_full_training(config, *, run_directory: Path | None = None, epoch_callba
         name: loader_from_config(config, source, training=False)
         for name, source in data["validation_cohorts"].items()
     }
-    # Validate membership and labels before the first training epoch.
-    seen = set(training.dataset.identifiers)
+    # Local case identifiers are not globally unique across institutions.
+    validate_no_image_overlap(
+        training.dataset, {name: loader.dataset for name, loader in cohorts.items()}
+    )
     for name, loader in cohorts.items():
-        ids = set(loader.dataset.identifiers)
-        if seen & ids:
-            raise ConfigError(f"Case overlap between training/validation cohorts: {name}")
-        seen.update(ids)
         labels = {
             sample[2] for dataset in getattr(loader.dataset, "datasets", [loader.dataset])
             for sample in dataset.samples

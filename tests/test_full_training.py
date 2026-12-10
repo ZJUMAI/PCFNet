@@ -2,6 +2,7 @@ import copy
 import json
 import logging
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -95,6 +96,48 @@ class TinyModel(torch.nn.Module):
 
     def forward(self, ct, pet):
         return self.linear(torch.stack([ct.mean((1, 2, 3)), pet.mean((1, 2, 3))], dim=1))
+
+
+def _dataset(root, identifier="27"):
+    return SimpleNamespace(
+        identifiers=[identifier],
+        samples=[(root / "ct" / identifier, root / "pet" / identifier, 0)],
+    )
+
+
+def test_same_local_id_at_different_hospitals_is_allowed(tmp_path):
+    train = _dataset(tmp_path / "sph")
+    france = _dataset(tmp_path / "france")
+    external = _dataset(tmp_path / "external")
+    grouped = SimpleNamespace(datasets=[external])
+    full.validate_no_image_overlap(train, {"france": france, "multi_hospital": grouped})
+
+
+@pytest.mark.parametrize("modality", ["ct", "pet"])
+def test_reused_single_modality_directory_is_rejected(tmp_path, modality):
+    train = _dataset(tmp_path / "sph")
+    external = _dataset(tmp_path / "france", "other_id")
+    ct, pet, label = external.samples[0]
+    train_ct, train_pet, _ = train.samples[0]
+    external.samples = [(train_ct if modality == "ct" else ct,
+                         train_pet if modality == "pet" else pet, label)]
+    with pytest.raises(ConfigError, match="Image directory overlap"):
+        full.validate_no_image_overlap(train, {"france": external})
+
+
+def test_reused_directory_between_validation_cohorts_is_rejected(tmp_path):
+    train = _dataset(tmp_path / "sph")
+    external = _dataset(tmp_path / "external")
+    grouped = SimpleNamespace(datasets=[SimpleNamespace(datasets=[external])])
+    with pytest.raises(ConfigError, match="Image directory overlap"):
+        full.validate_no_image_overlap(train, {"a": grouped, "b": external})
+
+
+def test_path_alias_cannot_bypass_overlap_check(tmp_path):
+    train = _dataset(tmp_path / "sph")
+    aliased = _dataset(tmp_path / "other" / ".." / "sph")
+    with pytest.raises(ConfigError, match="Image directory overlap"):
+        full.validate_no_image_overlap(train, {"france": aliased})
 
 
 def test_full_training_cpu_smoke_and_overlap_rejection(tmp_path, monkeypatch):
