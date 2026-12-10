@@ -203,6 +203,27 @@ historical checkpoint configuration. This preset enables `best.pt` and exports
 按三组 AUC 等权均值选同一个 epoch，不再是五折，也不代表独立外部测试。
 保存一份公共最佳模型及各组预测概率；原有五折配置保持不变。
 
+For an explicit validation-leakage sensitivity experiment only:
+
+```bash
+CUDA_VISIBLE_DEVICES=5 python -m petct train --config configs/train_full.yaml \
+  --set device=cuda:0 --set training.leakage_simulation.enabled=true \
+  --set output.run_name=fusion3d_full_cohort_mean_213
+```
+
+The preset keeps leakage disabled unless explicitly enabled. Its cohort counts
+are multi_hospital=2, france=1, SPH_test=3. Every epoch draws without replacement
+within each cohort using seed+epoch; cases can recur across epochs and are never
+accumulated into the original training manifest. Sampled views use paired training
+augmentation, while validation cohorts stay complete and unaugmented. Selection
+still uses one common epoch maximizing mean validation-cohort AUC. These validation
+metrics are contaminated, not estimates of independent generalization. Predictions
+for the training cohort still contain only the original development cases.
+
+中文：显式启用后，每轮从三组验证队列分别重抽 2、1、3 例加入当轮训练，
+不累计、不修改原名单。验证集保持完整，训练预测仍仅导出原始开发集。
+这是验证集泄露模拟，所得验证指标不能视为独立泛化性能。
+
 ## Reproducibility checks
 
 ```bash

@@ -149,7 +149,7 @@ def training_prediction_export_enabled(config: dict[str, Any]) -> bool:
 
 
 def leakage_simulation_settings(config: dict[str, Any]) -> dict[str, Any] | None:
-    """Validate explicit test-contamination settings without accessing any data."""
+    """Validate explicit test/validation contamination without accessing any data."""
 
     training = config.get("training", {})
     if not isinstance(training, dict):
@@ -185,14 +185,17 @@ def leakage_simulation_settings(config: dict[str, Any]) -> dict[str, Any] | None
         raise ConfigError(f"{location}.cohorts must be a non-empty list of unique cohort names")
     if not enabled:
         return None
-    external = config.get("data", {}).get("external", {})
+    source_key = (
+        "validation_cohorts" if "validation_cohorts" in config.get("data", {}) else "external"
+    )
+    external = config.get("data", {}).get(source_key, {})
     if not isinstance(external, dict) or not external:
-        raise ConfigError("Leakage simulation requires non-empty data.external cohorts")
+        raise ConfigError(f"Leakage simulation requires non-empty data.{source_key} cohorts")
     names = list(external) if cohorts is None else list(cohorts)
     if any(name not in external for name in names):
-        raise ConfigError(f"{location}.cohorts must name groups in data.external")
+        raise ConfigError(f"{location}.cohorts must name groups in data.{source_key}")
     if any(name not in external for name in overrides):
-        raise ConfigError(f"{location}.cohort_samples must name groups in data.external")
+        raise ConfigError(f"{location}.cohort_samples must name groups in data.{source_key}")
     if any(name not in names for name in overrides):
         raise ConfigError(f"{location}.cohort_samples cannot override unselected cohorts")
     counts = {name: overrides.get(name, count) for name in names}
@@ -201,7 +204,7 @@ def leakage_simulation_settings(config: dict[str, Any]) -> dict[str, Any] | None
     evaluation = config.get("evaluation", {})
     if not isinstance(evaluation, dict):
         raise ConfigError("evaluation must be a mapping")
-    if not evaluation.get("external_after_training", True):
+    if source_key == "external" and not evaluation.get("external_after_training", True):
         raise ConfigError("Leakage simulation requires evaluation.external_after_training=true")
     return {"samples_per_cohort": count, "cohorts": names, "cohort_samples": counts}
 
@@ -254,8 +257,8 @@ def validate_config(config: dict[str, Any], command: str) -> None:
             data = config["data"]
             if "validation" in data or data.get("external"):
                 raise ConfigError("validation_cohorts cannot mix with validation or external")
-            if selection != "validation_best" or leakage is not None:
-                raise ConfigError("validation_cohorts requires validation_best and no leakage")
+            if selection != "validation_best":
+                raise ConfigError("validation_cohorts requires validation_best")
             cohorts = data["validation_cohorts"]
             if not isinstance(cohorts, dict) or not cohorts:
                 raise ConfigError("data.validation_cohorts must be a non-empty mapping")

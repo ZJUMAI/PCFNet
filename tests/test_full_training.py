@@ -26,6 +26,11 @@ def test_full_preset_and_invalid_modes():
         "multi_hospital", "france", "SPH_test"
     ]
     assert config["output"]["save_checkpoint"] is True
+    enabled = load_config(path, ["training.leakage_simulation.enabled=true"])
+    validate_config(enabled, "train")
+    assert full.leakage_simulation_settings(enabled)["cohort_samples"] == {
+        "multi_hospital": 2, "france": 1, "SPH_test": 3,
+    }
     for command in ("hpo", "crossval", "two-stage"):
         with pytest.raises(ConfigError, match="only by train"):
             validate_config(config, command)
@@ -140,9 +145,10 @@ def test_path_alias_cannot_bypass_overlap_check(tmp_path):
         full.validate_no_image_overlap(train, {"france": aliased})
 
 
-def test_full_training_cpu_smoke_and_overlap_rejection(tmp_path, monkeypatch):
-    ids = [f"case{i}" for i in range(10)]
-    pd.DataFrame({"patient_id": ids, "label": [i % 2 for i in range(10)]}).to_csv(
+@pytest.mark.parametrize("simulate_leakage", [False, True])
+def test_full_training_cpu_smoke_and_overlap_rejection(tmp_path, monkeypatch, simulate_leakage):
+    ids = [f"case{i}" for i in range(12)]
+    pd.DataFrame({"patient_id": ids, "label": [i % 2 for i in range(12)]}).to_csv(
         tmp_path / "metadata.csv", index=False
     )
     for i, identifier in enumerate(ids):
@@ -171,15 +177,32 @@ def test_full_training_cpu_smoke_and_overlap_rejection(tmp_path, monkeypatch):
               "model": {}, "training": {"epochs": 1, "num_workers": 0, "pin_memory": False},
               "output": {"save_checkpoint": True, "save_prediction_ids": True}}
     monkeypatch.setattr(full, "build_model", lambda config: TinyModel())
+    observed = []
+    original_epoch_loader = full.LeakageEpochLoader
+
+    class ObservedEpochLoader(original_epoch_loader):
+        def __call__(self, epoch):
+            loader = super().__call__(epoch)
+            observed.append((len(loader.dataset),
+                             [len(s) for s in loader.dataset.datasets[1:]]))
+            return loader
+
+    monkeypatch.setattr(full, "LeakageEpochLoader", ObservedEpochLoader)
+    config["training"]["leakage_simulation"] = {
+        "enabled": simulate_leakage, "cohort_samples": {"a": 2, "b": 1, "c": 3},
+    }
     output = tmp_path / "run"
     result = full.run_full_training(config, run_directory=output)
     assert result["best_epoch"] == 1
+    assert observed == ([(10, [2, 1, 3])] if simulate_leakage else [])
     reports = json.loads((output / "metrics.json").read_text())
     assert "external" not in reports
     assert reports["validation"]["auc"] == pytest.approx(np.mean([
         stats["auc"] for stats in reports["validation_cohorts"].values()
     ]))
     assert len(pd.read_csv(output / "predictions_train.csv")) == 4
+    for name, count in (("a", 2), ("b", 2), ("c", 4)):
+        assert len(pd.read_csv(output / f"predictions_{name}.csv")) == count
     assert {p.name for p in output.glob("predictions_*.csv")} == {
         "predictions_train.csv", "predictions_a.csv", "predictions_b.csv", "predictions_c.csv"
     }

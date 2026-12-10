@@ -13,12 +13,14 @@ from petct.artifacts import (
 )
 from petct.config import (
     ConfigError,
+    leakage_simulation_settings,
     training_prediction_export_enabled,
     validate_config,
     validation_prediction_export_enabled,
 )
 from petct.data import loader_from_config, prediction_identifiers
 from petct.engine import evaluate_loader, fit, set_seed
+from petct.leakage import LeakageEpochLoader
 from petct.models import build_model
 
 
@@ -98,9 +100,14 @@ def run_full_training(config, *, run_directory: Path | None = None, epoch_callba
             for name, loader in cohorts.items()
         })
 
+    fit_options = {}
+    leakage = leakage_simulation_settings(config)
+    if leakage is not None:
+        fit_options["epoch_train_loader"] = LeakageEpochLoader(config, training, leakage, logger)
     fitted = fit(
         build_model(config), training, None, config, directory, logger, epoch_callback,
         validation_evaluator=validate,
+        **fit_options,
     )
     output = config["output"]
     metrics = {}

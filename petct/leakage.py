@@ -13,7 +13,7 @@ from petct.data import CombinedPETCTDataset, dataset_from_config, loader_for_dat
 
 
 class LeakageEpochLoader:
-    """Resample labeled external cases per epoch without mutating any source."""
+    """Resample labeled held-out cases per epoch without mutating any source."""
 
     def __init__(
         self,
@@ -27,13 +27,17 @@ class LeakageEpochLoader:
         self.counts = settings["cohort_samples"]
         self.seed = int(config.get("seed", 42))
         self.logger = logger
+        self.source_key = (
+            "validation_cohorts" if "validation_cohorts" in config["data"] else "external"
+        )
+        self.source_role = "validation" if self.source_key == "validation_cohorts" else "test"
         self.sources = {}
         for name in settings["cohorts"]:
             count = self.counts[name]
             if count == 0:
                 continue
-            source = config["data"]["external"][name]
-            validate_split_config(source, f"data.external.{name}", allow_groups=True)
+            source = config["data"][self.source_key][name]
+            validate_split_config(source, f"data.{self.source_key}.{name}", allow_groups=True)
             # Separate training views ensure paired augmentation never affects evaluation.
             if "members" in source:
                 dataset = CombinedPETCTDataset(
@@ -51,9 +55,10 @@ class LeakageEpochLoader:
                 )
             self.sources[name] = dataset
         logger.warning(
-            "LEAKAGE SIMULATION ENABLED: labeled test cases enter training every epoch; "
-            "test cohorts remain intact. Metrics on sampled test groups are contaminated, "
+            "LEAKAGE SIMULATION ENABLED: labeled %s cases enter training every epoch; "
+            "source cohorts remain intact. Metrics on sampled groups are contaminated, "
             "not unbiased generalization performance. cohorts=%s cohort_samples=%s",
+            self.source_role,
             ",".join(self.sources),
             self.counts,
         )
@@ -69,9 +74,10 @@ class LeakageEpochLoader:
         dataset = ConcatDataset([self.train_dataset, *additions])
         self.logger.info(
             "epoch=%d leakage_simulation=true original_train_cases=%d "
-            "sampled_test_cases=%d total_train_cases=%d",
+            "sampled_%s_cases=%d total_train_cases=%d",
             epoch,
             len(self.train_dataset),
+            self.source_role,
             sum(self.counts.values()),
             len(dataset),
         )

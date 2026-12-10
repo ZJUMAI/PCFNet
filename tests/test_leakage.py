@@ -188,3 +188,33 @@ def test_individual_count_is_checked_against_its_own_group(monkeypatch):
     config["training"]["leakage_simulation"]["cohort_samples"] = {"single": 21}
     with pytest.raises(ConfigError, match="count \\(21\\) exceeds cohort 'single'"):
         _factory(config, monkeypatch)
+
+
+def test_full_training_213_uses_validation_sources_and_repeats_exact_draws(monkeypatch, caplog):
+    config = _config()
+    old = config["data"].pop("external")
+    config["data"]["validation_cohorts"] = {
+        "multi_hospital": old["pooled"], "france": old["single"],
+        "SPH_test": dict(old["single"], start=300),
+    }
+    config["evaluation"] = {"external_after_training": False}
+    config["training"]["leakage_simulation"]["cohort_samples"] = {
+        "multi_hospital": 2, "france": 1, "SPH_test": 3,
+    }
+    original = copy.deepcopy(config)
+    with caplog.at_level(logging.INFO):
+        factory, train, built = _factory(config, monkeypatch)
+        first = factory(1)
+        second = factory(2)
+    assert len(built) == 4  # Two hospital members plus two other cohorts.
+    assert len(train.dataset) == 10
+    assert len(first.dataset) == len(second.dataset) == 16
+    assert [len(s) for s in first.dataset.datasets[1:]] == [2, 1, 3]
+    assert _draws(first) != _draws(second)
+    assert _draws(first) == _draws(factory(1))
+    rng = random.Random(43)
+    assert _draws(first) == [rng.sample(range(20), n) for n in (2, 1, 3)]
+    assert config == original
+    assert "labeled validation cases" in caplog.text
+    assert "sampled_validation_cases=6" in caplog.text
+    assert "identifiers" not in caplog.text

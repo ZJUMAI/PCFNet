@@ -58,8 +58,11 @@ model:
 training:
   leakage_simulation:
     enabled: false
-    samples_per_cohort: 3  # Per epoch, per data.external group; default: all groups.
-    cohort_samples: {}  # Optional per-group overrides; 0 disables sampling from a group.
+    cohort_samples:
+      multi_hospital: 2
+      france: 1
+      SPH_test: 3
+    samples_per_cohort: 3  # Fallback for validation cohorts without an explicit count.
   epochs: 100
   batch_size: 8
   num_workers: 4
