@@ -27,6 +27,70 @@ def test_optimizer_rejects_a_fully_frozen_model():
         engine.build_optimizer(model, {})
 
 
+@pytest.mark.parametrize("fully_frozen", [False, True])
+def test_backbone_learning_rate_only_applies_to_trainable_stream_parameters(fully_frozen):
+    model = torch.nn.Module()
+    model.ct_backbone = torch.nn.Sequential(torch.nn.Linear(2, 2), torch.nn.Linear(2, 2))
+    model.ct_backbone[0].requires_grad_(False)
+    model.pet_backbone = torch.nn.Linear(2, 2)
+    model.classifier = torch.nn.Linear(2, 2)
+    if fully_frozen:
+        model.ct_backbone.requires_grad_(False)
+        model.pet_backbone.requires_grad_(False)
+    settings = {"learning_rate": 1e-4, "backbone_learning_rate": 1e-5, "weight_decay": 1e-3}
+    optimizer = engine.build_optimizer(model, {"training": {"optimizer": settings}})
+    groups = {group["name"]: group for group in optimizer.param_groups}
+    assert list(groups) == (["head"] if fully_frozen else ["head", "backbone"])
+    assert groups["head"]["lr"] == 1e-4
+    assert {id(p) for p in groups["head"]["params"]} == {
+        id(p) for p in model.classifier.parameters()
+    }
+    if not fully_frozen:
+        assert groups["backbone"]["lr"] == 1e-5
+        assert {id(p) for p in groups["backbone"]["params"]} == {
+            id(p) for p in (*model.ct_backbone[1].parameters(), *model.pet_backbone.parameters())
+        }
+    assert all(group["weight_decay"] == 1e-3 for group in groups.values())
+
+
+def test_smoothed_focal_loss_is_weighted_across_classes():
+    config = {"training": {"loss": {"label_smoothing": 0.1}}}
+    logits = torch.tensor([[2.0, -1.0], [-2.0, 1.0]], requires_grad=True)
+    targets = torch.tensor([0, 1])
+    hard_focal = engine.build_criterion(config)
+    smooth_focal = engine.build_criterion(config, training=True)
+    expected = 0.95 * hard_focal(logits, targets) + 0.05 * hard_focal(logits, 1 - targets)
+    loss = smooth_focal(logits, targets)
+    torch.testing.assert_close(loss, expected)
+    loss.backward()
+    assert torch.isfinite(logits.grad).all()
+
+
+@pytest.mark.parametrize("loss_name", ["focal", "cross_entropy"])
+def test_fit_smooths_training_only(tmp_path, monkeypatch, loss_name):
+    observed = []
+
+    def train(_model, _loader, criterion, _optimizer, _device):
+        observed.append(("train", criterion.label_smoothing))
+        return {"loss": 1.0}, None, None
+
+    def validate(_model, criterion, _device):
+        observed.append(("validation", criterion.label_smoothing))
+        return {"loss": 0.5, "auc": 0.75}
+
+    monkeypatch.setattr(engine, "train_epoch", train)
+    config = {"device": "cpu", "training": {"epochs": 1, "loss": {
+        "name": loss_name, "label_smoothing": 0.05,
+    }}}
+    logger = SimpleNamespace(info=lambda *args, **kwargs: None)
+    result = engine.fit(
+        torch.nn.Linear(1, 2), [], None, config, tmp_path, logger,
+        validation_evaluator=validate,
+    )
+    assert observed == [("train", 0.05), ("validation", 0.0)]
+    assert result["criterion"].label_smoothing == 0.0
+
+
 def test_fit_selects_highest_validation_auc_not_lowest_loss(tmp_path: Path, monkeypatch) -> None:
     model = torch.nn.Linear(1, 2)
     validation = iter(

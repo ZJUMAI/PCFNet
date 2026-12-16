@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import math
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -235,6 +236,33 @@ def repeated_holdout_parameters(settings: dict[str, Any]) -> tuple[int, float, s
     return repeats, fraction, pattern
 
 
+def training_label_smoothing(config: dict[str, Any]) -> float:
+    loss = config.get("training", {}).get("loss", {})
+    if not isinstance(loss, dict):
+        raise ConfigError("training.loss must be a mapping")
+    value = loss.get("label_smoothing", 0.0)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value < 1:
+        raise ConfigError("training.loss.label_smoothing must be a number in [0, 1)")
+    return float(value)
+
+
+def backbone_learning_rate(config: dict[str, Any]) -> float | None:
+    optimizer = config.get("training", {}).get("optimizer", {})
+    if not isinstance(optimizer, dict):
+        raise ConfigError("training.optimizer must be a mapping")
+    value = optimizer.get("backbone_learning_rate")
+    if value is None:
+        return None
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value <= 0
+    ):
+        raise ConfigError("training.optimizer.backbone_learning_rate must be positive and finite")
+    return float(value)
+
+
 def validate_config(config: dict[str, Any], command: str) -> None:
     """Validate the command-level YAML contract before expensive work begins."""
 
@@ -243,6 +271,11 @@ def validate_config(config: dict[str, Any], command: str) -> None:
         checkpoint_saving_enabled(config)
         validation_prediction_export_enabled(config)
         training_prediction_export_enabled(config)
+        training_label_smoothing(config)
+        if backbone_learning_rate(config) is not None and config["model"].get(
+            "name", "fusion3d"
+        ) not in {"fusion3d", "fusion3d_spatial"}:
+            raise ConfigError("backbone_learning_rate requires fusion3d or fusion3d_spatial")
         selection = external_selection_mode(config)
         leakage = leakage_simulation_settings(config)
         if leakage is not None and command not in {"train", "crossval"}:

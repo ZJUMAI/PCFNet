@@ -40,6 +40,37 @@ def test_full_preset_and_invalid_modes():
         validate_config(mixed, "train")
 
 
+def test_regularized_full_preset_preserves_sources_and_enables_training_controls():
+    configs = Path(__file__).resolve().parents[1] / "configs"
+    config = load_config(configs / "train_full_regularized.yaml")
+    baseline = load_config(configs / "train_full.yaml")
+    validate_config(config, "train")
+    for field in ("train", "validation_cohorts"):
+        assert config["data"][field] == baseline["data"][field]
+    assert config["evaluation"] == baseline["evaluation"]
+    assert config["model"]["params"]["backbone_trainable_stages"] == ["layer4"]
+    assert config["training"]["loss"]["label_smoothing"] == 0.05
+    optimizer = config["training"]["optimizer"]
+    assert 0 < optimizer["backbone_learning_rate"] < optimizer["learning_rate"]
+    assert full.leakage_simulation_settings(config) is None
+    assert config["output"]["run_name"] != baseline["output"]["run_name"]
+    assert config["output"]["save_checkpoint"]
+
+
+@pytest.mark.parametrize("override, message", [
+    ("training.loss.label_smoothing=-0.1", "label_smoothing"),
+    ("training.loss.label_smoothing=true", "label_smoothing"),
+    ("training.loss.label_smoothing=1.0", "label_smoothing"),
+    ("training.optimizer.backbone_learning_rate=0", "backbone_learning_rate"),
+    ("training.optimizer.backbone_learning_rate=.inf", "backbone_learning_rate"),
+    ("model.name=densenet3d", "requires fusion3d"),
+])
+def test_regularized_full_preset_rejects_invalid_controls(override, message):
+    path = Path(__file__).resolve().parents[1] / "configs/train_full_regularized.yaml"
+    with pytest.raises(ConfigError, match=message):
+        validate_config(load_config(path, [override]), "train")
+
+
 def test_cohort_mean_is_equal_weight_and_rejects_undefined_auc():
     result = full.cohort_mean_metrics({
         "a": {"auc": 0.9, "loss": 0.1, "tp": 1000},

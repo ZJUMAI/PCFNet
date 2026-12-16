@@ -246,6 +246,25 @@ Saving 100 CNN checkpoints requires substantial disk space; add
 seed 同时影响初始化、shuffle、增强及每轮泄露抽样；模型仍由三队列平均 AUC 选统一 epoch。
 批量比较依赖验证队列，不构成独立测试。正式启动前请激活 `pcfnet` 环境。
 
+## Regularized full-development retraining
+
+```bash
+CUDA_VISIBLE_DEVICES=5 python -m petct train --config configs/train_full_regularized.yaml \
+  --set device=cuda:0
+```
+
+The preset follows `train_full.yaml` for cohort membership and common epoch selection.
+It fine-tunes only `layer4` of the pretrained PET and CT streams at a learning rate
+of `1e-5`. The fusion and classification head uses `1e-4`, a 128-unit hidden layer,
+and dropout of `0.6`. AdamW weight decay is `0.001`, training-only focal label
+smoothing is `0.05`, and paired spatial augmentation is applied with probability
+`0.65`. Training runs up to 40 epochs with early-stopping patience of eight epochs.
+Validation loss uses the original hard labels and drives the learning rate scheduler.
+The preset exports the selected weights and the usual per-cohort prediction CSVs.
+
+中文：该配置用于全量重训，冻结大部分预训练骨干。三队列平均 AUC 仍用于选同一轮权重。
+标签平滑仅用于训练损失，归档的逐例预测和指标继续使用原始标签。
+
 ## Reproducibility checks
 
 ```bash

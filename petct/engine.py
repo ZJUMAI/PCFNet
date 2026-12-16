@@ -16,7 +16,12 @@ from torch.optim import AdamW
 from torch.optim.lr_scheduler import ReduceLROnPlateau
 
 from petct.artifacts import save_checkpoint, save_history, snapshot_state_dict
-from petct.config import checkpoint_saving_enabled
+from petct.config import (
+    ConfigError,
+    backbone_learning_rate,
+    checkpoint_saving_enabled,
+    training_label_smoothing,
+)
 from petct.losses import FocalLoss
 from petct.metrics import binary_metrics
 
@@ -39,16 +44,18 @@ def resolve_device(requested: str = "auto") -> torch.device:
     return torch.device(requested)
 
 
-def build_criterion(config: dict[str, Any]) -> torch.nn.Module:
+def build_criterion(config: dict[str, Any], *, training: bool = False) -> torch.nn.Module:
     loss_config = config.get("training", {}).get("loss", {})
     name = loss_config.get("name", "focal")
+    smoothing = training_label_smoothing(config) if training else 0.0
     if name == "focal":
         return FocalLoss(
             alpha=float(loss_config.get("alpha", 0.25)),
             gamma=float(loss_config.get("gamma", 2.0)),
+            label_smoothing=smoothing,
         )
     if name == "cross_entropy":
-        return torch.nn.CrossEntropyLoss()
+        return torch.nn.CrossEntropyLoss(label_smoothing=smoothing)
     raise ValueError(f"Unsupported loss function: {name}")
 
 
@@ -63,13 +70,35 @@ def build_optimizer(model: torch.nn.Module, config: dict[str, Any]) -> torch.opt
     parameters = [parameter for parameter in model.parameters() if parameter.requires_grad]
     if not parameters:
         raise ValueError("The model has no trainable parameters")
+    backbone_lr = backbone_learning_rate(config)
+    optimizer_parameters = parameters
+    if backbone_lr is not None:
+        ct_backbone = getattr(model, "ct_backbone", None)
+        pet_backbone = getattr(model, "pet_backbone", None)
+        if not all(isinstance(stream, torch.nn.Module) for stream in (ct_backbone, pet_backbone)):
+            raise ConfigError("backbone_learning_rate requires separate CT and PET backbones")
+        backbone_ids = {
+            id(parameter) for stream in (ct_backbone, pet_backbone)
+            for parameter in stream.parameters()
+        }
+        head_params = [parameter for parameter in parameters if id(parameter) not in backbone_ids]
+        backbone_params = [parameter for parameter in parameters if id(parameter) in backbone_ids]
+        optimizer_parameters = []
+        if head_params:
+            optimizer_parameters.append(
+                {"params": head_params, "lr": learning_rate, "name": "head"}
+            )
+        if backbone_params:
+            optimizer_parameters.append(
+                {"params": backbone_params, "lr": backbone_lr, "name": "backbone"}
+            )
     if name == "adamw":
-        return AdamW(parameters, lr=learning_rate, weight_decay=weight_decay)
+        return AdamW(optimizer_parameters, lr=learning_rate, weight_decay=weight_decay)
     if name == "adam":
-        return torch.optim.Adam(parameters, lr=learning_rate, weight_decay=weight_decay)
+        return torch.optim.Adam(optimizer_parameters, lr=learning_rate, weight_decay=weight_decay)
     if name == "sgd":
         return torch.optim.SGD(
-            parameters,
+            optimizer_parameters,
             lr=learning_rate,
             weight_decay=weight_decay,
             momentum=float(optimizer_config.get("momentum", 0.9)),
@@ -141,7 +170,13 @@ def fit(
     device = resolve_device(config.get("device", "auto"))
     model.to(device)
     criterion = build_criterion(config)
+    train_criterion = (
+        build_criterion(config, training=True) if training_label_smoothing(config) else criterion
+    )
     optimizer = build_optimizer(model, config)
+    backbone_group = next(
+        (group for group in optimizer.param_groups if group.get("name") == "backbone"), None
+    )
     scheduler_config = training.get("scheduler", {})
     scheduler = ReduceLROnPlateau(
         optimizer,
@@ -161,7 +196,9 @@ def fit(
 
     for epoch in range(1, epochs + 1):
         current_train_loader = epoch_train_loader(epoch) if epoch_train_loader else train_loader
-        train_metrics, _, _ = train_epoch(model, current_train_loader, criterion, optimizer, device)
+        train_metrics, _, _ = train_epoch(
+            model, current_train_loader, train_criterion, optimizer, device
+        )
         if validation_evaluator is None:
             validation_metrics, _, _ = evaluate_loader(model, validation_loader, criterion, device)
         else:
@@ -174,6 +211,8 @@ def fit(
             **{f"train_{key}": value for key, value in train_metrics.items()},
             **{f"validation_{key}": value for key, value in validation_metrics.items()},
         }
+        if backbone_group is not None:
+            record["backbone_learning_rate"] = backbone_group["lr"]
         history.append(record)
         logger.info(
             "epoch=%d train_loss=%.5f validation_loss=%.5f validation_auc=%s",
