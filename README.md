@@ -265,6 +265,20 @@ The preset exports the selected weights and the usual per-cohort prediction CSVs
 中文：该配置用于全量重训，冻结大部分预训练骨干。三队列平均 AUC 仍用于选同一轮权重。
 标签平滑仅用于训练损失，归档的逐例预测和指标继续使用原始标签。
 
+### Moderate regularization
+
+`configs/train_full_moderate.yaml` fine-tunes `layer3` and `layer4` at a
+backbone learning rate of `3e-5`. It uses a 192-unit fusion classifier,
+dropout `0.5`, attention dropout `0.1`, AdamW weight decay `3e-4`,
+training-only label smoothing `0.02`, and paired augmentation probability
+`0.55`. The head learning rate is `1e-4`, with at most 80 epochs and
+early-stopping patience of 15 epochs. Use the same training seeds for
+comparison with the stronger regularization preset.
+
+中文：`train_full_moderate.yaml` 为较温和的全量训练配置，解冻 layer3、layer4，
+降低 dropout、权重衰减及标签平滑，并延长训练期。使用相同训练 seed 进行对照，
+三队列平均验证 AUC 仍用于选择统一 epoch。
+
 ## Reproducibility checks
 
 ```bash
