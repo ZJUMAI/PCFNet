@@ -239,8 +239,9 @@ GPU, and writes a separate directory. `batch_summary.json` records sampled seeds
 commands, GPU assignment and failures. Replay seeds with `--seeds 123 456` instead
 of `--runs`. Add `--dry-run` to inspect without writing or training. The default
 mode remains split-seed five-fold cross-validation for existing commands.
-Saving 100 CNN checkpoints requires substantial disk space; add
-`--set output.save_checkpoint=false` if only predictions and metrics are needed.
+All training presets save predictions and metrics without exporting CNN
+checkpoints by default. Set `--set output.save_checkpoint=true` to export
+the selected state dict for standalone checkpoint evaluation.
 
 中文：此处是固定数据名单、随机训练 seed 的 100 次重复训练，不是 100 次划分或五折。
 seed 同时影响初始化、shuffle、增强及每轮泄露抽样；模型仍由三队列平均 AUC 选统一 epoch。
@@ -260,7 +261,7 @@ and dropout of `0.6`. AdamW weight decay is `0.001`, training-only focal label
 smoothing is `0.05`, and paired spatial augmentation is applied with probability
 `0.65`. Training runs up to 40 epochs with early-stopping patience of eight epochs.
 Validation loss uses the original hard labels and drives the learning rate scheduler.
-The preset exports the selected weights and the usual per-cohort prediction CSVs.
+The preset exports the usual per-cohort prediction CSVs. Set `output.save_checkpoint: true` to export the selected weights.
 
 中文：该配置用于全量重训，冻结大部分预训练骨干。三队列平均 AUC 仍用于选同一轮权重。
 标签平滑仅用于训练损失，归档的逐例预测和指标继续使用原始标签。

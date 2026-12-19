@@ -92,7 +92,7 @@ evaluation:
 output:
   save_training_predictions: true
   save_validation_predictions: true
-  save_checkpoint: true
+  save_checkpoint: false
   root: ../runs
   run_name: fusion3d_full_moderate
   save_predictions: true

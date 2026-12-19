@@ -25,7 +25,7 @@ def test_full_preset_and_invalid_modes():
     assert list(config["data"]["validation_cohorts"]) == [
         "multi_hospital", "france", "SPH_test"
     ]
-    assert config["output"]["save_checkpoint"] is True
+    assert config["output"]["save_checkpoint"] is False
     enabled = load_config(path, ["training.leakage_simulation.enabled=true"])
     validate_config(enabled, "train")
     assert full.leakage_simulation_settings(enabled)["cohort_samples"] == {
@@ -54,7 +54,7 @@ def test_regularized_full_preset_preserves_sources_and_enables_training_controls
     assert 0 < optimizer["backbone_learning_rate"] < optimizer["learning_rate"]
     assert full.leakage_simulation_settings(config) is None
     assert config["output"]["run_name"] != baseline["output"]["run_name"]
-    assert config["output"]["save_checkpoint"]
+    assert config["output"]["save_checkpoint"] is False
 
 
 @pytest.mark.parametrize("override, message", [
